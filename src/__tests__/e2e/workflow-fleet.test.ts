@@ -639,13 +639,15 @@ describe('the fleet', () => {
 
   /** A member taken down mid-step as `signal` does while its step runs on its toy step runtime: its exec stops before the owner can give the claim up. */
   async function stopsExecOnRuntime(signal: 'SIGKILL' | 'SIGSTOP'): Promise<void> {
-    const config = path.join(dataHomeOf('bob'), 'config.yaml');
+    const member = process.env.FLEET_AB_FRESH_MEMBER === '1' ? 'fleet-ab-fresh' : 'bob';
+    if (member !== 'bob') await join(member);
+    const config = path.join(dataHomeOf(member), 'config.yaml');
     const kept = fs.readFileSync(config, 'utf8');
-    const toy = path.join(homeOf('bob'), '.teamai', 'runtimes', 'toy');
+    const toy = path.join(homeOf(member), '.teamai', 'runtimes', 'toy');
     fs.mkdirSync(toy, { recursive: true });
     installToyRuntime(toy);
-    fs.writeFileSync(config, `${kept}workflows:\n  drivers:\n    toy-member:\n      runtimes:\n        toy:\n          state: ${path.join(homeOf('bob'), 'toy-state')}\n`);
-    const pidFile = path.join(homeOf('bob'), 'fenced.pid');
+    fs.writeFileSync(config, `${kept}workflows:\n  drivers:\n    toy-member:\n      runtimes:\n        toy:\n          state: ${path.join(homeOf(member), 'toy-state')}\n`);
+    const pidFile = path.join(homeOf(member), 'fenced.pid');
     fs.rmSync(pidFile, { force: true });
     let command = 0;
     let bobPid = 0;
@@ -658,7 +660,7 @@ describe('the fleet', () => {
       await waitOn(() => fresh() !== undefined, 60_000, () => alicePid, started);
       const run = fresh() ?? '';
 
-      const taking = teamai('bob', ['workflow', 'resume', '--next', '--pool', 'build', '--driver', 'toy-member'], (pid) => { bobPid = pid; });
+      const taking = teamai(member, ['workflow', 'resume', '--next', '--pool', 'build', '--driver', 'toy-member'], (pid) => { bobPid = pid; });
       await waitOn(() => fs.existsSync(pidFile) && records(run).some((record) => record.state === 'claimed'), 60_000, () => bobPid, taking,
         () => `Before SIGTERM: run=${run}; fenced.pid exists=${fs.existsSync(pidFile)}; claim states=${records(run).map((record) => record.state).join(',') || '(none)'}`);
       command = Number(fs.readFileSync(pidFile, 'utf8'));
