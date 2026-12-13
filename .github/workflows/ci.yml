@@ -1,5 +1,6 @@
 name: Fleet 2478 startup A-B
 on:
+  workflow_dispatch:
   push:
     branches: [diag/2478-fleet-ab]
 permissions:
