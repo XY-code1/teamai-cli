@@ -20,6 +20,10 @@ jobs:
           - cohort: C-with-predecessors-fresh-member
             fresh_member: '1'
             pattern: "does not overflow its timer|runs a step on a member while the owner runs|gives up a claim whose member went away|stops the command of a member killed mid-step|stops a killed member.s exec on its step runtime"
+          - cohort: D-with-predecessors-private-pool
+            fresh_member: '1'
+            isolated_pool: '1'
+            pattern: "does not overflow its timer|runs a step on a member while the owner runs|gives up a claim whose member went away|stops the command of a member killed mid-step|stops a killed member.s exec on its step runtime"
     name: ${{ matrix.cohort }}
     steps:
       - uses: actions/checkout@v4
@@ -35,5 +39,6 @@ jobs:
       - name: Run Fleet E2E
         env:
           FLEET_AB_FRESH_MEMBER: ${{ matrix.fresh_member }}
+          FLEET_AB_ISOLATED_POOL: ${{ matrix.isolated_pool }}
           TEST_PATTERN: ${{ matrix.pattern }}
         run: npx vitest run --config vitest.e2e.config.ts src/__tests__/e2e/workflow-fleet.test.ts -t "$TEST_PATTERN" --reporter=verbose --retry=0

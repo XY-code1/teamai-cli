@@ -473,6 +473,11 @@ describe('the fleet', () => {
       'drivers/token-fleet.yaml': stringify(TOKEN_FLEET),
       'workflows/holdone.yaml': HOLD_ONE,
       'drivers/build-fleet.yaml': stringify(FLEET),
+      'drivers/isolated-fleet.yaml': stringify({
+        ...FLEET,
+        name: 'isolated-fleet',
+        runtimes: FLEET.runtimes.map((runtime) => runtime.use === 'fleet' ? { ...runtime, options: { ...runtime.options, pool: 'isolated-fleet' } } : runtime),
+      }),
       'drivers/long-fleet.yaml': stringify(LONG_FLEET),
       'drivers/fan-fleet.yaml': stringify(FAN_FLEET),
       'drivers/toy-member.yaml': stringify(TOY_MEMBER),
@@ -641,6 +646,9 @@ describe('the fleet', () => {
   async function stopsExecOnRuntime(signal: 'SIGKILL' | 'SIGSTOP'): Promise<void> {
     const member = process.env.FLEET_AB_FRESH_MEMBER === '1' ? 'fleet-ab-fresh' : 'bob';
     if (member !== 'bob') await join(member);
+    const isolatedPool = process.env.FLEET_AB_ISOLATED_POOL === '1';
+    const pool = isolatedPool ? 'isolated-fleet' : 'build';
+    const driver = isolatedPool ? 'isolated-fleet' : 'build-fleet';
     const config = path.join(dataHomeOf(member), 'config.yaml');
     const kept = fs.readFileSync(config, 'utf8');
     const toy = path.join(homeOf(member), '.teamai', 'runtimes', 'toy');
@@ -654,15 +662,15 @@ describe('the fleet', () => {
 
     try {
       let alicePid = 0;
-      const started = teamai('alice', ['workflow', 'start', 'fenced', '--driver', 'build-fleet'], (pid) => { alicePid = pid; });
+      const started = teamai('alice', ['workflow', 'start', 'fenced', '--driver', driver], (pid) => { alicePid = pid; });
       const before = new Set(offeredRuns());
       const fresh = (): string | undefined => offeredRuns().find((name) => !before.has(name));
       await waitOn(() => fresh() !== undefined, 60_000, () => alicePid, started);
       const run = fresh() ?? '';
 
-      const taking = teamai(member, ['workflow', 'resume', '--next', '--pool', 'build', '--driver', 'toy-member'], (pid) => { bobPid = pid; });
+      const taking = teamai(member, ['workflow', 'resume', '--next', '--pool', pool, '--driver', 'toy-member'], (pid) => { bobPid = pid; });
       await waitOn(() => fs.existsSync(pidFile) && records(run).some((record) => record.state === 'claimed'), 60_000, () => bobPid, taking,
-        () => `Before SIGTERM: run=${run}; fenced.pid exists=${fs.existsSync(pidFile)}; claim states=${records(run).map((record) => record.state).join(',') || '(none)'}`);
+        () => `Before SIGTERM: run=${run}; pool=${pool}; member=${member}; fenced.pid exists=${fs.existsSync(pidFile)}; claim states=${records(run).map((record) => record.state).join(',') || '(none)'}`);
       command = Number(fs.readFileSync(pidFile, 'utf8'));
       expect(signalPid(bobPid, signal)).toBe('sent');
       if (signal === 'SIGKILL') await taking;
