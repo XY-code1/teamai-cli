@@ -620,7 +620,7 @@ describe('the fleet', () => {
     let bobPid = 0;
     const taking = teamai('bob', ['workflow', 'resume', '--next', '--pool', 'build'], (pid) => { bobPid = pid; });
     await waitOn(() => fs.existsSync(pidFile) && records(run).some((record) => record.state === 'claimed'), 60_000, () => bobPid, taking,
-        () => `Before SIGTERM: fenced.pid exists=${fs.existsSync(pidFile)}; claim states=${records(run).map((record) => record.state).join(',') || '(none)'}`);
+        () => `Before SIGTERM: run=${run}; fenced.pid exists=${fs.existsSync(pidFile)}; claim states=${records(run).map((record) => record.state).join(',') || '(none)'}`);
     const command = Number(fs.readFileSync(pidFile, 'utf8'));
     expect(signalPid(bobPid, 'SIGKILL')).toBe('sent');
     await taking;
@@ -660,7 +660,7 @@ describe('the fleet', () => {
 
       const taking = teamai('bob', ['workflow', 'resume', '--next', '--pool', 'build', '--driver', 'toy-member'], (pid) => { bobPid = pid; });
       await waitOn(() => fs.existsSync(pidFile) && records(run).some((record) => record.state === 'claimed'), 60_000, () => bobPid, taking,
-        () => `Before SIGTERM: fenced.pid exists=${fs.existsSync(pidFile)}; claim states=${records(run).map((record) => record.state).join(',') || '(none)'}`);
+        () => `Before SIGTERM: run=${run}; fenced.pid exists=${fs.existsSync(pidFile)}; claim states=${records(run).map((record) => record.state).join(',') || '(none)'}`);
       command = Number(fs.readFileSync(pidFile, 'utf8'));
       expect(signalPid(bobPid, signal)).toBe('sent');
       if (signal === 'SIGKILL') await taking;

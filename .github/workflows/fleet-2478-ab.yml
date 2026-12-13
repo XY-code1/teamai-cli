@@ -1,0 +1,34 @@
+name: Fleet 2478 startup A-B
+on:
+  push:
+    branches: [diag/2478-fleet-ab]
+permissions:
+  contents: read
+jobs:
+  comparison:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - cohort: A-isolated
+            pattern: "stops a killed member.s exec on its step runtime"
+          - cohort: B-with-predecessors
+            pattern: "does not overflow its timer|runs a step on a member while the owner runs|gives up a claim whose member went away|stops the command of a member killed mid-step|stops a killed member.s exec on its step runtime"
+    name: ${{ matrix.cohort }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20.20.2
+          cache: npm
+      - run: cat /etc/os-release && node --version && git rev-parse HEAD
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      - name: Run Fleet E2E
+        env:
+          TEST_PATTERN: ${{ matrix.pattern }}
+        run: npx vitest run --config vitest.e2e.config.ts src/__tests__/e2e/workflow-fleet.test.ts -t "$TEST_PATTERN" --reporter=verbose
