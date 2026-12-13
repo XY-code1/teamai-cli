@@ -32,4 +32,4 @@ jobs:
       - name: Run Fleet E2E
         env:
           TEST_PATTERN: ${{ matrix.pattern }}
-        run: npx vitest run --config vitest.e2e.config.ts src/__tests__/e2e/workflow-fleet.test.ts -t "$TEST_PATTERN" --reporter=verbose
+        run: npx vitest run --config vitest.e2e.config.ts src/__tests__/e2e/workflow-fleet.test.ts -t "$TEST_PATTERN" --reporter=verbose --retry=0
