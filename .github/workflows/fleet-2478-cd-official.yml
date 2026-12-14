@@ -1,0 +1,107 @@
+name: Fleet 2478 C/D official (Ubuntu 26.04)
+
+# Official #2478 re-run. Pinned to the Ubuntu 26.04 x64 image (label ubuntu-26.04),
+# Node 20.20.2, upstream base 1d8d85a2e17b53170b03f6bd08f2722f139b37dd.
+# Four independent jobs: C1/D1 (round 1) and C2/D2 (round 2). C uses the shared
+# `build` pool, D the dedicated `isolated-fleet` pool; everything else is identical.
+# Each job refuses to count as an official run unless /etc/os-release is 26.04.
+on:
+  workflow_dispatch:
+  push:
+    branches: [diag/2478-fleet-cd-main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fleet-2478-cd-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  cd:
+    name: ${{ matrix.cohort }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - cohort: C1
+            round: 1
+            isolated_pool: '0'
+          - cohort: D1
+            round: 1
+            isolated_pool: '1'
+          - cohort: C2
+            round: 2
+            isolated_pool: '0'
+          - cohort: D2
+            round: 2
+            isolated_pool: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20.20.2
+          cache: npm
+
+      - name: Record environment and require Ubuntu 26.04
+        run: |
+          set -euo pipefail
+          echo "===== /etc/os-release ====="
+          cat /etc/os-release
+          echo "===== runner metadata ====="
+          echo "RUNNER_NAME=${RUNNER_NAME:-}"
+          echo "RUNNER_OS=${RUNNER_OS:-}"
+          echo "RUNNER_ARCH=${RUNNER_ARCH:-}"
+          echo "RUNNER_IMAGE_VERSION=${RUNNER_IMAGE_VERSION:-}"
+          echo "IMAGE_VERSION=${IMAGE_VERSION:-}"
+          echo "ImageOS=${ImageOS:-}"
+          echo "===== tool versions ====="
+          node --version
+          npm --version
+          git --version
+          echo "===== git sha ====="
+          git rev-parse HEAD
+          . /etc/os-release
+          if [ "$VERSION_ID" != "26.04" ]; then
+            echo "::error::Official #2478 re-run requires Ubuntu 26.04; this runner is $PRETTY_NAME. Stopping this job (not counted as an official run)."
+            exit 1
+          fi
+          echo "OS check OK: $PRETTY_NAME"
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Build
+        run: npm run build
+
+      - name: Run Fleet E2E
+        shell: bash
+        env:
+          FLEET_AB_FRESH_MEMBER: '1'
+          FLEET_AB_ISOLATED_POOL: ${{ matrix.isolated_pool }}
+          COHORT: ${{ matrix.cohort }}
+          TEST_PATTERN: "does not overflow its timer|runs a step on a member while the owner runs|gives up a claim whose member went away|stops the command of a member killed mid-step|stops a killed member.s exec on its step runtime"
+        run: |
+          set -o pipefail
+          npx vitest run --config vitest.e2e.config.ts src/__tests__/e2e/workflow-fleet.test.ts -t "$TEST_PATTERN" --reporter=verbose --retry=0 2>&1 | tee "fleet-ab-${COHORT}.log"
+
+      - name: Summarize fleet-ab diagnostics
+        if: always()
+        shell: bash
+        run: |
+          echo "===== fleet-ab diagnostics (${{ matrix.cohort }}) ====="
+          grep -a "fleet-ab" "fleet-ab-${{ matrix.cohort }}.log" || echo "(no fleet-ab lines)"
+
+      - name: Upload raw log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fleet-2478-${{ matrix.cohort }}-log
+          path: fleet-ab-${{ matrix.cohort }}.log
+          if-no-files-found: warn
+          retention-days: 14

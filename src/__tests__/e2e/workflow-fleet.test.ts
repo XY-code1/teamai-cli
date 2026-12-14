@@ -309,12 +309,19 @@ async function until(check: () => boolean, ms: number): Promise<boolean> {
 }
 
 /** Waits for `check`, else stops `pid` and fails with what its run printed. */
-async function waitOn(check: () => boolean, ms: number, pid: () => number, running: Promise<RunResult>): Promise<void> {
+async function waitOn(check: () => boolean, ms: number, pid: () => number, running: Promise<RunResult>, describeTimeout?: () => string): Promise<void> {
   if (await until(check, ms)) return;
 
-  signalPid(pid(), 'SIGTERM');
+  const timedOutPid = pid();
+  let detail: string | undefined;
+  try {
+    detail = describeTimeout?.();
+  } catch (error) {
+    detail = `Could not collect timeout details: ${String(error)}`;
+  }
+  const result = signalPid(timedOutPid, 'SIGTERM');
 
-  expect.fail(said(await running));
+  expect.fail(`Condition not met within ${ms}ms (pid ${timedOutPid}, SIGTERM: ${result})\n${detail ? detail + '\n' : ''}${said(await running)}`);
 }
 
 /** The processes, by pid, whose working directory is inside `dir`: what a member or the command of its step left running. */
@@ -372,7 +379,8 @@ async function stopMembers(): Promise<void> {
 /** Fails the test that left a process running in the sandbox, once it stopped them so they do not outlive the suite. */
 async function expectNothingLeft(): Promise<void> {
   const left = processesIn(sandbox).filter((pid) => pid !== process.pid);
-  const commands = left.map((pid) => spawnSync('ps', ['-o', 'command=', '-p', String(pid)], { encoding: 'utf8' }).stdout.trim());
+  const commands = left.map((pid) => spawnSync('ps', ['-o', 'pid=,ppid=,pgid=,stat=,etime=,command=', '-p', String(pid)], { encoding: 'utf8' }).stdout.trim());
+  console.log(`[fleet-ab] expectNothingLeft before teardown: left=[${left.join(',')}] ps=${JSON.stringify(commands)}`);
 
   for (const pid of left) {
     signalPid(pid, 'SIGKILL');
@@ -466,6 +474,11 @@ describe('the fleet', () => {
       'drivers/token-fleet.yaml': stringify(TOKEN_FLEET),
       'workflows/holdone.yaml': HOLD_ONE,
       'drivers/build-fleet.yaml': stringify(FLEET),
+      'drivers/isolated-fleet.yaml': stringify({
+        ...FLEET,
+        name: 'isolated-fleet',
+        runtimes: FLEET.runtimes.map((runtime) => runtime.use === 'fleet' ? { ...runtime, options: { ...runtime.options, pool: 'isolated-fleet' } } : runtime),
+      }),
       'drivers/long-fleet.yaml': stringify(LONG_FLEET),
       'drivers/fan-fleet.yaml': stringify(FAN_FLEET),
       'drivers/toy-member.yaml': stringify(TOY_MEMBER),
@@ -614,7 +627,8 @@ describe('the fleet', () => {
 
     let bobPid = 0;
     const taking = teamai('bob', ['workflow', 'resume', '--next', '--pool', 'build'], (pid) => { bobPid = pid; });
-    await waitOn(() => fs.existsSync(pidFile) && records(run).some((record) => record.state === 'claimed'), 60_000, () => bobPid, taking);
+    await waitOn(() => fs.existsSync(pidFile) && records(run).some((record) => record.state === 'claimed'), 60_000, () => bobPid, taking,
+      () => `Before SIGTERM: run=${run}; fenced.pid exists=${fs.existsSync(pidFile)}; claim states=${records(run).map((record) => record.state).join(',') || '(none)'}`);
     const command = Number(fs.readFileSync(pidFile, 'utf8'));
     expect(signalPid(bobPid, 'SIGKILL')).toBe('sent');
     await taking;
@@ -633,30 +647,37 @@ describe('the fleet', () => {
 
   /** A member taken down mid-step as `signal` does while its step runs on its toy step runtime: its exec stops before the owner can give the claim up. */
   async function stopsExecOnRuntime(signal: 'SIGKILL' | 'SIGSTOP'): Promise<void> {
-    const config = path.join(dataHomeOf('bob'), 'config.yaml');
+    const member = process.env.FLEET_AB_FRESH_MEMBER === '1' ? 'fleet-ab-fresh' : 'bob';
+    if (member !== 'bob') await join(member);
+    const isolatedPool = process.env.FLEET_AB_ISOLATED_POOL === '1';
+    const pool = isolatedPool ? 'isolated-fleet' : 'build';
+    const driver = isolatedPool ? 'isolated-fleet' : 'build-fleet';
+    const config = path.join(dataHomeOf(member), 'config.yaml');
     const kept = fs.readFileSync(config, 'utf8');
-    const toy = path.join(homeOf('bob'), '.teamai', 'runtimes', 'toy');
+    const toy = path.join(homeOf(member), '.teamai', 'runtimes', 'toy');
     fs.mkdirSync(toy, { recursive: true });
     installToyRuntime(toy);
-    fs.writeFileSync(config, `${kept}workflows:\n  drivers:\n    toy-member:\n      runtimes:\n        toy:\n          state: ${path.join(homeOf('bob'), 'toy-state')}\n`);
-    const pidFile = path.join(homeOf('bob'), 'fenced.pid');
+    fs.writeFileSync(config, `${kept}workflows:\n  drivers:\n    toy-member:\n      runtimes:\n        toy:\n          state: ${path.join(homeOf(member), 'toy-state')}\n`);
+    const pidFile = path.join(homeOf(member), 'fenced.pid');
     fs.rmSync(pidFile, { force: true });
     let command = 0;
     let bobPid = 0;
 
     try {
       let alicePid = 0;
-      const started = teamai('alice', ['workflow', 'start', 'fenced', '--driver', 'build-fleet'], (pid) => { alicePid = pid; });
+      const started = teamai('alice', ['workflow', 'start', 'fenced', '--driver', driver], (pid) => { alicePid = pid; });
       const before = new Set(offeredRuns());
       const fresh = (): string | undefined => offeredRuns().find((name) => !before.has(name));
       await waitOn(() => fresh() !== undefined, 60_000, () => alicePid, started);
       const run = fresh() ?? '';
 
-      const taking = teamai('bob', ['workflow', 'resume', '--next', '--pool', 'build', '--driver', 'toy-member'], (pid) => { bobPid = pid; });
-      await waitOn(() => fs.existsSync(pidFile) && records(run).some((record) => record.state === 'claimed'), 60_000, () => bobPid, taking);
+      const taking = teamai(member, ['workflow', 'resume', '--next', '--pool', pool, '--driver', 'toy-member'], (pid) => { bobPid = pid; });
+      await waitOn(() => fs.existsSync(pidFile) && records(run).some((record) => record.state === 'claimed'), 60_000, () => bobPid, taking,
+        () => `Before SIGTERM: run=${run}; pool=${pool}; member=${member}; fenced.pid exists=${fs.existsSync(pidFile)}; claim states=${records(run).map((record) => record.state).join(',') || '(none)'}`);
       command = Number(fs.readFileSync(pidFile, 'utf8'));
       expect(signalPid(bobPid, signal)).toBe('sent');
-      if (signal === 'SIGKILL') await taking;
+      let taken: RunResult | undefined;
+      if (signal === 'SIGKILL') taken = await taking;
       // The owner may give the claim up once stale_after passed since the member began its last write that landed.
       const [claimed] = records(run);
       const givenUpFrom = Date.parse(claimed?.progressAt ?? '') + 26_000;
@@ -669,8 +690,16 @@ describe('the fleet', () => {
         // The frozen member still holds the run's lock: only the guardian stopped the exec.
         expect(isAlive(bobPid)).toBe(true);
         signalPid(bobPid, 'SIGKILL');
-        await taking;
+        taken = await taking;
       }
+
+      let takenEnvelope = '(not captured)';
+      try {
+        takenEnvelope = taken === undefined ? '(not captured)' : JSON.stringify(taken.envelope());
+      } catch (error) {
+        takenEnvelope = `no envelope: ${String(error)}`;
+      }
+      console.log(`[fleet-ab] target run=${run} pool=${pool} member=${member} claimStates=${records(run).map((record) => record.state).join(',') || '(none)'} plannedSignal=${signal} takenEnvelope=${takenEnvelope}`);
 
       const failed = await started;
       expect(failed.envelope(), said(failed)).toMatchObject({ data: { done: { outcome: 'failed' } } });
