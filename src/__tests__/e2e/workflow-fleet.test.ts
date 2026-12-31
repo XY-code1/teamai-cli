@@ -381,6 +381,12 @@ async function expectNothingLeft(): Promise<void> {
   expect(commands, 'processes still running in the sandbox after the test').toEqual([]);
 }
 
+function fleetSnapshot(phase: string, label: string): void {
+  const pids = processesIn(sandbox).filter((pid) => pid !== process.pid);
+  const ps = pids.map((pid) => spawnSync('ps', ['-o', 'pid=,ppid=,pgid=,stat=,etime=,command=', '-p', String(pid)], { encoding: 'utf8' }).stdout.trim());
+  console.log('[fleet-2478]', JSON.stringify({ phase, label, pids, ps }));
+}
+
 /** The runs with an attempt record on origin. */
 function offeredRuns(): string[] {
   try {
@@ -494,8 +500,10 @@ describe('the fleet', () => {
     installToyRuntime(toy);
   }, 180_000);
 
-  afterEach(async () => {
+  afterEach(async ({ task }) => {
+    fleetSnapshot("before-stopMembers", task.name);
     await stopMembers();
+    fleetSnapshot("after-stopMembers", task.name);
     await expectNothingLeft();
   });
 
@@ -616,7 +624,9 @@ describe('the fleet', () => {
     const taking = teamai('bob', ['workflow', 'resume', '--next', '--pool', 'build'], (pid) => { bobPid = pid; });
     await waitOn(() => fs.existsSync(pidFile) && records(run).some((record) => record.state === 'claimed'), 60_000, () => bobPid, taking);
     const command = Number(fs.readFileSync(pidFile, 'utf8'));
-    expect(signalPid(bobPid, 'SIGKILL')).toBe('sent');
+    const signalResult = signalPid(bobPid, 'SIGKILL');
+    console.log('[fleet-2478]', JSON.stringify({ phase: 'planned-signal', label: 'killed-mid-step', run, bobPid, command, signal: 'SIGKILL', signalResult }));
+    expect(signalResult).toBe('sent');
     await taking;
     // The owner may give the claim up once stale_after passed since the member began its last write that landed.
     const [claimed] = records(run);
@@ -643,6 +653,7 @@ describe('the fleet', () => {
     fs.rmSync(pidFile, { force: true });
     let command = 0;
     let bobPid = 0;
+    let diagnosticRun = '';
 
     try {
       let alicePid = 0;
@@ -651,11 +662,14 @@ describe('the fleet', () => {
       const fresh = (): string | undefined => offeredRuns().find((name) => !before.has(name));
       await waitOn(() => fresh() !== undefined, 60_000, () => alicePid, started);
       const run = fresh() ?? '';
+      diagnosticRun = run;
 
       const taking = teamai('bob', ['workflow', 'resume', '--next', '--pool', 'build', '--driver', 'toy-member'], (pid) => { bobPid = pid; });
       await waitOn(() => fs.existsSync(pidFile) && records(run).some((record) => record.state === 'claimed'), 60_000, () => bobPid, taking);
       command = Number(fs.readFileSync(pidFile, 'utf8'));
-      expect(signalPid(bobPid, signal)).toBe('sent');
+      const signalResult = signalPid(bobPid, signal);
+      console.log('[fleet-2478]', JSON.stringify({ phase: 'planned-signal', label: 'step-runtime', run, bobPid, command, signal, signalResult }));
+      expect(signalResult).toBe('sent');
       if (signal === 'SIGKILL') await taking;
       // The owner may give the claim up once stale_after passed since the member began its last write that landed.
       const [claimed] = records(run);
@@ -676,6 +690,7 @@ describe('the fleet', () => {
       expect(failed.envelope(), said(failed)).toMatchObject({ data: { done: { outcome: 'failed' } } });
       expect(runStateOf('alice', run).steps[0]?.failure?.code).toBe('fleet_member_gone');
     } finally {
+      fleetSnapshot('before-target-finally-cleanup', diagnosticRun);
       if (command > 0 && isAlive(command)) signalPid(command, 'SIGKILL');
       if (bobPid > 0 && isAlive(bobPid)) signalPid(bobPid, 'SIGKILL');
       fs.writeFileSync(config, kept);

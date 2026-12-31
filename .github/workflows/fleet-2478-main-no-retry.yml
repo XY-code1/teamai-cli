@@ -1,0 +1,47 @@
+name: Fleet 2478 main no retry
+on:
+  push:
+    branches: [diag/2478-main-no-retry-85e1369]
+permissions:
+  contents: read
+jobs:
+  original:
+    name: Original sequence - round ${{ matrix.round }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        round: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20.20.2
+          cache: npm
+      - name: Environment
+        run: |
+          cat /etc/os-release
+          echo "ImageVersion=${ImageVersion:-unknown}"
+          node --version
+          git rev-parse HEAD HEAD^
+          . /etc/os-release
+          test "$VERSION_ID" = 26.04
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      - name: Run original five cases with no retries
+        env:
+          TEST_PATTERN: "does not overflow its timer|runs a step on a member while the owner runs|gives up a claim whose member went away|stops the command of a member killed mid-step|stops a killed member.s exec on its step runtime"
+        run: |
+          set -o pipefail
+          npx vitest run --config vitest.e2e.config.ts src/__tests__/e2e/workflow-fleet.test.ts -t "$TEST_PATTERN" --reporter=verbose --retry=0 2>&1 | tee fleet.log
+      - name: Show diagnostic markers
+        if: always()
+        run: grep -aF '[fleet-2478]' fleet.log || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fleet-2478-round-${{ matrix.round }}
+          path: fleet.log
